@@ -22,8 +22,8 @@ if [[ -z "$domain" || -z "$email" ]]; then
   exit 1
 fi
 
-# Menurunkan Marzban sebelum pembaruan
-echo "Stopping Marzban..."
+# Menurunkan FounderVPN sebelum pembaruan
+echo "Stopping FounderVPN..."
 marzban down > /dev/null 2>&1
 
 # Mengeluarkan sertifikat SSL baru
@@ -85,8 +85,8 @@ fi
 # Menghapus file domain lama yang sudah tidak digunakan
 rm -f /etc/data/domain.old
 
-# Menjalankan ulang Marzban
-echo "Restarting Marzban..."
+# Menjalankan ulang FounderVPN
+echo "Restarting FounderVPN..."
 marzban restart > /dev/null 2>&1
 
 echo "Domain successfully updated to $domain!"

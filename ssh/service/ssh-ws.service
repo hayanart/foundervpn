@@ -1,6 +1,6 @@
 [Unit]
 Description=Fake HTTP 101 Switching Protocol Response
-Documentation=https://t.me/github.com/risqinf/websocket-proxy
+Documentation=https://github.com/hayanart/foundervpn
 After=network.target nss-lookup.target
 
 [Service]

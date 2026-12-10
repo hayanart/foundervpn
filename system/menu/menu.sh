@@ -105,7 +105,7 @@ tmon=$(format_usage "$total_month")
 clear
 
 
-echo -e " CLI Menu Marzban MultiPort X SSH Only Autoscript"
+echo -e " CLI Menu FounderVPN MultiPort X SSH Only Autoscript"
 echo -e "================================================"
 echo -e " OS: $ml"
 echo -e " Ram: $tram MB"
@@ -115,17 +115,17 @@ echo -e "================================================"
 echo -e " Today${NC}: ${red}$ttoday${NC} Yesterday${NC}: ${red}$tyest${NC} This month${NC}: ${red}$tmon${NC} "
 echo -e "================================================"
 echo -e " 1) Menu SSH"
-echo -e " 2) Menu Marzban "
+echo -e " 2) Menu FounderVPN "
 echo -e " 3) Change Domain "
 echo -e " 4) Menu Backup "
 echo -e " 5) Cek Service "
-echo -e " 6) Setup Bot Marzban"
+echo -e " 6) Setup Bot FounderVPN"
 echo -e " 7) Warp Menu "
 echo -e " 8) Menu Service [ Manager ]"
 echo -e " 9) Renew Certificate"
 echo -e " 0) exit"
 echo -e "================================================"
-echo -e " Autoscript Marzban FarelVPN X Rerechan02 "
+echo -e " Autoscript FounderVPN "
 echo -e "================================================"
 read -p " Input Options [ 1 - 3 ] : " opt
 case $opt in

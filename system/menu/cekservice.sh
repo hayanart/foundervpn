@@ -33,8 +33,8 @@ check_status "udp-custom" "UDP Custom"
 check_status "cron" "Cronjob"
 check_status "vnstat" "Vnstat"
 
-check_docker "marzban-marzban-1" "Marzban Core"
-check_docker "marzban-nginx-1" "Marzban Nginx"
+check_docker "marzban-marzban-1" "FounderVPN Core"
+check_docker "marzban-nginx-1" "FounderVPN Nginx"
 
 echo -e "\e[96m======================================\e[0m"
 echo ""

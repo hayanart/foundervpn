@@ -73,8 +73,8 @@ while true; do
     clear
     echo -e "Status Bot: $STATUS_COLOR"
     echo -e "===================="
-    echo -e "1. Setup Bot Panel Marzban"
-    echo -e "2. Delete Bot Panel Marzban"
+    echo -e "1. Setup Bot Panel FounderVPN"
+    echo -e "2. Delete Bot Panel FounderVPN"
     echo -e "3. Setup Bot WhatsApp"
     echo -e "4. Back To Menu Default"
     echo -e "0. Exit"

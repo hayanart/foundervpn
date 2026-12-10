@@ -57,7 +57,21 @@ else
 fi
 
 # Ekstrak file backup
-unzip -P "Rerechan02" -o "$backup_file" -d "$backup_dir"
+# Password dibaca dari /root/.foundervpn-backup-pass (dibuat backup.sh);
+# kalau file tidak ada (mis. backup lama / server baru), minta input manual.
+ZIP_PASS=""
+if [[ -f /root/.foundervpn-backup-pass ]]; then
+    ZIP_PASS=$(head -n 1 /root/.foundervpn-backup-pass)
+fi
+if [[ -z "$ZIP_PASS" ]]; then
+    read -rsp "Masukkan password ZIP backup: " ZIP_PASS
+    echo ""
+fi
+if [[ -z "$ZIP_PASS" ]]; then
+    echo -e "$(red "Password ZIP tidak boleh kosong!")"
+    exit 1
+fi
+unzip -P "$ZIP_PASS" -o "$backup_file" -d "$backup_dir"
 
 if [[ $? -ne 0 ]]; then
     echo -e "$(red "Gagal mengekstrak file backup!")"
