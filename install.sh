@@ -14,20 +14,29 @@
 # - Notifikasi Telegram saat install DIMATIKAN — tidak ada token hardcode.
 # - Password Shadowsocks di template diganti acak setiap install.
 # - Sertifikat memakai acme.sh -k ec-384 (flag -k ec-256 ditolak acme.sh v3.1.8).
-# - Port 80/443 dilayani oleh container nginx panel (docker compose di
-#   /opt/marzban). Paket nginx host diinstall hanya untuk validasi config,
-#   service-nya TIDAK dijalankan supaya tidak bentrok dengan container.
-# - Installer ini diuji live run 1 (gagal di SSL karena email) dan run 2
-#   (exit 0, tapi 9 masalah ditemukan) — lihat laporan di
-#   workspace/marzban-bedah/. Wajib uji ulang run 3 dari VM bersih sebelum
-#   push ke main. JANGAN langsung di node produksi.
+# - Port 80/443 dilayani oleh nginx HOST (bukan container): compose engine
+#   hanya membuat 1 service (panel/uvicorn), tidak ada container nginx
+#   (temuan tes run 4). Panel (uvicorn) dipindah ke 127.0.0.1:8000 (HTTP
+#   polos, loopback saja) dan nginx host mem-proxy /dashboard|/sub|/api ke
+#   panel + /vlessws|/vmessws|/trojanws|/ss-ws|/vlesshu|... ke inbound
+#   xray 127.0.0.1:20651+. Sertifikat dipakai ulang via webroot agar
+#   perpanjangan acme.sh tetap jalan meski :80 dipakai nginx.
+# - Installer ini diuji live run 1–4 — lihat laporan di workspace/
+#   marzban-bedah/. Run 4 gagal di verifikasi panel (password '+' tanpa
+#   URL-encode), VLESS publik :443 403 (tidak ada router /vlessws), dan
+#   DELETE user 500 (admin hanya di SUDOERS, tanpa baris DB). Wajib uji
+#   ulang run 5 dari VM bersih sebelum push ke main. JANGAN langsung di
+#   node produksi.
 # - Email SSL opsional (boleh kosong); domain reservasi (.local/example.com)
 #   ditolak sejak prompt.
 # - Repo APT resmi Docker ditambahkan sebelum install docker (paket
 #   docker-compose-plugin tidak ada di repo Ubuntu 24.04).
-# - Panel ditulis ke .env (UVICORN_HOST/PORT/SSL + XRAY_JSON + SUDO_USERNAME)
-#   dan stack di-recreate (down+up) supaya env terbaca; login admin +
-#   inbound VLESS diverifikasi sebelum install dinyatakan berhasil.
+# - Panel ditulis ke .env (UVICORN_HOST=127.0.0.1:8000 + XRAY_JSON +
+#   SUDO_USERNAME) dan stack di-recreate (down+up) supaya env terbaca;
+#   admin di-import ke DB lewat marzban-cli (DELETE user 500 kalau admin
+#   hanya di SUDOERS); login admin + inbound VLESS diverifikasi sebelum
+#   install dinyatakan berhasil. Verifikasi login memakai --data-urlencode
+#   (password '+' tanpa encode dibaca server sebagai spasi → 401 palsu).
 # - Unit dropbear.service dibuat installer (dropbear.sh hanya kompilasi);
 #   dropbear listen di 111+109+69 (ssh-ws target 111, sslh target 109).
 # - Host DB diupdate dari placeholder ASLI template (www.dindaputri.biz.id)
@@ -601,20 +610,32 @@ rm -f /tmp/foundervpn-marzban.sh
 # dinyalakan ulang (env_file hanya dibaca saat container dibuat, bukan saat
 # restart — temuan tes run 2):
 # - SUDO_USERNAME: tanpa ini, tabel admins kosong & login 401.
-# - UVICORN_HOST/PORT/SSL_*: tanpa ini panel bind 127.0.0.1:8000 saja,
-#   port 443 refused dari luar.
+# - UVICORN_HOST/PORT: panel sengaja di 127.0.0.1:8000 (HTTP polos,
+#   loopback saja) — port 80/443 dilayani nginx host yang mem-proxy ke
+#   panel + inbound xray (temuan tes run 4: uvicorn di :443 menolak
+#   /vlessws dengan 403 karena tidak ada router WS). Nilai ini DIPAKSA
+#   meski .env bawaan engine sudah berisi UVICORN_* lain.
+# - UVICORN_SSL_*: DIHAPUS — TLS diterminasi nginx host; uvicorn di
+#   loopback harus HTTP polos (kalau SSL vars tertinggal, proxy nginx
+#   ke :8000 gagal karena uvicorn menyajikan TLS).
 # - XRAY_JSON: tanpa ini Marzban memakai config bawaan image (hanya 1
 #   inbound Shadowsocks) dan template 10 inbound diabaikan.
 ENV_FILE="/opt/marzban/.env"
 if [ -f "$ENV_FILE" ]; then
     for kv in "SUDO_USERNAME=${PANEL_USER}" "SUDO_PASSWORD=${PANEL_PASS}" \
-              "UVICORN_HOST=0.0.0.0" "UVICORN_PORT=443" \
-              "UVICORN_SSL_CERTFILE=/var/lib/marzban/xray.crt" \
-              "UVICORN_SSL_KEYFILE=/var/lib/marzban/xray.key" \
               "XRAY_JSON=/var/lib/marzban/xray_config.json"; do
         key="${kv%%=*}"
         grep -q "^${key}=" "$ENV_FILE" || echo "$kv" >> "$ENV_FILE"
     done
+    for kv in "UVICORN_HOST=127.0.0.1" "UVICORN_PORT=8000"; do
+        key="${kv%%=*}"
+        if grep -q "^${key}=" "$ENV_FILE"; then
+            sed -i "s|^${key}=.*|${kv}|" "$ENV_FILE"
+        else
+            echo "$kv" >> "$ENV_FILE"
+        fi
+    done
+    sed -i '/^UVICORN_SSL_CERTFILE=/d; /^UVICORN_SSL_KEYFILE=/d' "$ENV_FILE"
     chmod 600 "$ENV_FILE"
 else
     warn "File $ENV_FILE tidak ditemukan — cek manual isi /opt/marzban/."
@@ -629,16 +650,18 @@ dl "${RAW_BASE}/config/nginx.conf" /opt/marzban/nginx.conf
 # Ganti placeholder domain di template dengan domain pengguna.
 # Template memakai placeholder netral _FOUNDERVPN_DOMAIN_ (bukan nama orang lain).
 sed -i "s/_FOUNDERVPN_DOMAIN_/*.${DOMAIN} ${DOMAIN}/" /opt/marzban/nginx.conf
-# Validasi config (tidak menjalankan service-nya). nginx memakai direktori
-# file config sebagai prefix untuk include relatif, jadi 'include mime.types'
-# dicari di /opt/marzban/mime.types — salin file-nya ke sana dulu.
-# Flag -p TIDAK mengubah resolusi include saat -c path absolut
-# (temuan tes run 3: 2 varian -p tetap gagal).
-cp /etc/nginx/mime.types /opt/marzban/mime.types 2>/dev/null || warn "mime.types tidak ditemukan di /etc/nginx/."
-if nginx -t -c /opt/marzban/nginx.conf 2>/tmp/foundervpn-nginx-test.log; then
+# nginx HOST yang menjalankan config ini (temuan tes run 4: compose engine
+# hanya membuat 1 service panel, tidak ada container nginx — config yang
+# diunduh di sini tidak pernah dipakai siapa pun). Salin config ke lokasi
+# nginx host, lalu validasi config yang AKAN dipakai.
+cp /opt/marzban/nginx.conf /etc/nginx/nginx.conf
+# 'include mime.types' di config dicari relatif terhadap direktori config:
+# /etc/nginx/mime.types sudah ada dari paket nginx host (tidak perlu lagi
+# trik salin mime.types seperti run 3 — validasi sekarang memakai path asli).
+if nginx -t -c /etc/nginx/nginx.conf 2>/tmp/foundervpn-nginx-test.log; then
     ok "Config nginx valid."
 else
-    warn "nginx -t gagal — cek /tmp/foundervpn-nginx-test.log. Lanjut dulu, container nginx akan dites saat start."
+    warn "nginx -t gagal — cek /tmp/foundervpn-nginx-test.log. Perbaiki sebelum nginx dinyalakan (langkah berikut akan gagal keras kalau config tidak valid)."
 fi
 
 # ---------- menu CLI ----------
@@ -671,16 +694,24 @@ if grep -q "CHANGE-ME-FOUNDERVPN" /var/lib/marzban/xray_config.json; then
 fi
 chmod 755 /var/lib/marzban/xray_config.json
 # Pastikan .env lengkap (jaga-jaga kalau blok setelah engine tadi dilewati).
+# Sama seperti blok di atas: uvicorn DIPAKSA ke 127.0.0.1:8000 (HTTP polos
+# loopback, di belakang nginx host) dan UVICORN_SSL_* dihapus.
 ENV_FILE="/opt/marzban/.env"
 if [ -f "$ENV_FILE" ]; then
     for kv in "SUDO_USERNAME=${PANEL_USER}" "SUDO_PASSWORD=${PANEL_PASS}" \
-              "UVICORN_HOST=0.0.0.0" "UVICORN_PORT=443" \
-              "UVICORN_SSL_CERTFILE=/var/lib/marzban/xray.crt" \
-              "UVICORN_SSL_KEYFILE=/var/lib/marzban/xray.key" \
               "XRAY_JSON=/var/lib/marzban/xray_config.json"; do
         key="${kv%%=*}"
         grep -q "^${key}=" "$ENV_FILE" || echo "$kv" >> "$ENV_FILE"
     done
+    for kv in "UVICORN_HOST=127.0.0.1" "UVICORN_PORT=8000"; do
+        key="${kv%%=*}"
+        if grep -q "^${key}=" "$ENV_FILE"; then
+            sed -i "s|^${key}=.*|${kv}|" "$ENV_FILE"
+        else
+            echo "$kv" >> "$ENV_FILE"
+        fi
+    done
+    sed -i '/^UVICORN_SSL_CERTFILE=/d; /^UVICORN_SSL_KEYFILE=/d' "$ENV_FILE"
     chmod 600 "$ENV_FILE"
 fi
 # Recreate (down + up), BUKAN restart: 'restart' tidak membaca ulang
@@ -696,6 +727,81 @@ else
 fi
 cd /root || true
 
+# ---------- nyalakan nginx host (router VLESS + panel) ----------
+# HARUS setelah stack restart: uvicorn baru pindah ke 127.0.0.1:8000 di
+# langkah sebelumnya — kalau nginx dinyalakan lebih awal, :443 masih
+# dipakai uvicorn dan nginx gagal bind (temuan tes run 4: tidak ada yang
+# listen di :80, uvicorn :443 menolak /vlessws dengan 403).
+langkah "Menyalakan nginx host (router VLESS + panel)"
+systemctl enable nginx 2>/dev/null || true
+if systemctl restart nginx 2>/dev/null; then
+    sleep 2
+    if ss -tln 2>/dev/null | grep -q ':443 ' && ss -tln 2>/dev/null | grep -q ':80 '; then
+        ok "nginx jalan di :80 dan :443."
+    else
+        fail "nginx start tapi :80/:443 tidak listen — cek: systemctl status nginx; nginx -t"
+    fi
+else
+    fail "Start nginx gagal — cek: systemctl status nginx; nginx -t"
+fi
+# Buktikan panel bisa dijangkau lewat nginx (bukan langsung ke uvicorn).
+if curl -fsSL --max-time 10 "https://$DOMAIN/" -o /dev/null 2>/dev/null; then
+    ok "Panel bisa dijangkau lewat nginx (https://$DOMAIN/)."
+else
+    warn "Panel belum bisa dijangkau lewat nginx — cek: systemctl status nginx; curl -v https://$DOMAIN/"
+fi
+
+# ---------- perpanjangan sertifikat via webroot ----------
+# Sertifikat awal diterbitkan acme.sh --standalone (butuh :80 bebas).
+# Sekarang :80 dipakai nginx, jadi perpanjangan standalone akan gagal
+# bind saat cron acme.sh jalan nanti. Alihkan metode ke webroot (nginx
+# melayani /.well-known/acme-challenge/ dari /var/www/html) dengan 1x
+# terbit ulang — sertifikat yang sama tetap dipakai, hanya metode simpan
+# yang berubah. Best-effort: kalau gagal (mis. batas rate LE — domain
+# ini sudah 3x terbit seminggu terakhir), install tetap lanjut karena
+# sertifikat saat ini valid; perpanjangan manual masih bisa.
+langkah "Mengalihkan perpanjangan sertifikat ke webroot"
+if [ -x "$HOME/.acme.sh/acme.sh" ]; then
+    if "$HOME/.acme.sh/acme.sh" --server letsencrypt --issue -d "$DOMAIN" \
+            -w /var/www/html --ecc -k ec-384 --force >/tmp/foundervpn-acme-webroot.log 2>&1 \
+        && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
+            --fullchain-file /var/lib/marzban/xray.crt \
+            --key-file /var/lib/marzban/xray.key >/dev/null 2>&1; then
+        chmod 755 /var/lib/marzban/xray.crt /var/lib/marzban/xray.key
+        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+        cd /opt/marzban 2>/dev/null && docker compose restart >/dev/null 2>&1 || true
+        cd /root || true
+        sleep 5
+        ok "Perpanjangan sertifikat dialihkan ke webroot (nginx :80)."
+    else
+        warn "Gagal mengalihkan ke webroot — sertifikat saat ini tetap valid, tapi perpanjangan otomatis (cron acme.sh) akan gagal karena :80 dipakai nginx. Perbaiki manual nanti (lihat laporan)."
+    fi
+else
+    warn "acme.sh tidak ditemukan — lewati pengalihan webroot."
+fi
+
+# ---------- admin panel di database (perbaiki DELETE 500) ----------
+# Marzban terbaru TIDAK membuat baris admin dari SUDO_* (hanya dipakai
+# autentikasi) — handler DELETE user memvalidasi objek Admin dari DB dan
+# error 500 kalau admin tidak ada di DB (temuan tes run 4). Import admin
+# SUDO ke DB lewat CLI resmi image (TERBUKTI live di VM run 4: DELETE
+# yang tadinya 500 jadi 200, user bisa dibuat-ulang dan dibersihkan).
+# Catatan: CLI menyarankan hapus SUDO_* dari .env setelah import — TIDAK
+# dilakukan: .env tetap sumber kebenaran kalau DB direset, dan login tetap
+# memakai baris DB kalau ada.
+langkah "Membuat admin panel di database (perbaiki DELETE 500)"
+CONTAINER_PANEL=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -m1 marzban || true)
+if [ -n "$CONTAINER_PANEL" ]; then
+    docker exec "$CONTAINER_PANEL" python marzban-cli.py admin import-from-env >/dev/null 2>&1 || true
+    if docker exec "$CONTAINER_PANEL" python marzban-cli.py admin list 2>/dev/null | grep -q "$PANEL_USER"; then
+        ok "Admin $PANEL_USER ada di database panel."
+    else
+        warn "Admin $PANEL_USER tidak ditemukan di database — DELETE user via API mungkin 500."
+    fi
+else
+    warn "Container panel tidak ditemukan — lewati pembuatan admin DB."
+fi
+
 # ---------- verifikasi panel ----------
 # Login admin + inbound VLESS HARUS terbukti jalan sebelum install
 # dinyatakan berhasil (temuan tes run 2: panel "selesai" tapi login 401
@@ -703,8 +809,11 @@ cd /root || true
 langkah "Memverifikasi panel"
 TOKEN=""
 for i in $(seq 1 18); do
+    # --data-urlencode (bukan -d): password berisi '+' (base64) dibaca
+    # server sebagai spasi kalau tidak di-encode → 401 palsu 18x
+    # (temuan tes run 4 — admin sebenarnya ada dan login berfungsi).
     TOKEN=$(curl -fsSL --max-time 10 -X POST "https://$DOMAIN/api/admin/token" \
-        -d "username=${PANEL_USER}&password=${PANEL_PASS}" 2>/dev/null | jq -r '.access_token // empty' 2>/dev/null)
+        --data-urlencode "username=${PANEL_USER}" --data-urlencode "password=${PANEL_PASS}" 2>/dev/null | jq -r '.access_token // empty' 2>/dev/null)
     [ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] && break
     sleep 5
 done
