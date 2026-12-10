@@ -98,11 +98,29 @@ while true; do
 done
 
 while true; do
-    read -rp "Masukkan email untuk SSL (Let's Encrypt): " SSL_EMAIL
-    if [[ "$SSL_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then
+    read -rp "Masukkan email untuk SSL (Let's Encrypt, boleh kosong): " SSL_EMAIL
+    if [ -z "$SSL_EMAIL" ]; then
+        echo "Email dikosongkan — sertifikat diterbitkan tanpa email pemberitahuan."
         break
     fi
-    echo "Format email tidak valid."
+    _mail_domain="${SSL_EMAIL##*@}"
+    if [[ "$SSL_EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] \
+        && [[ "$_mail_domain" != *.local ]] \
+        && [[ "$_mail_domain" != localhost ]] \
+        && [[ "$_mail_domain" != *.localhost ]] \
+        && [[ "$_mail_domain" != example.com ]] \
+        && [[ "$_mail_domain" != *.example.com ]] \
+        && [[ "$_mail_domain" != example.net ]] \
+        && [[ "$_mail_domain" != *.example.net ]] \
+        && [[ "$_mail_domain" != example.org ]] \
+        && [[ "$_mail_domain" != *.example.org ]] \
+        && [[ "$_mail_domain" != test ]] \
+        && [[ "$_mail_domain" != *.test ]] \
+        && [[ "$_mail_domain" != invalid ]] \
+        && [[ "$_mail_domain" != *.invalid ]]; then
+        break
+    fi
+    echo "Format email tidak valid, atau domainnya tidak bisa dipakai Let's Encrypt (mis. .local / example.com)."
 done
 
 while true; do
@@ -234,13 +252,24 @@ ok "BBR aktif."
 
 # ---------- sertifikat SSL (acme.sh) ----------
 langkah "Membuat sertifikat SSL (Let's Encrypt)"
-curl -s https://get.acme.sh | sh -s email="$SSL_EMAIL" >/dev/null 2>&1 || warn "Install acme.sh gagal (coba lagi nanti)."
+# Email opsional: acme.sh boleh install/registrasi tanpa kontak email.
+if [ -n "$SSL_EMAIL" ]; then
+    curl -s https://get.acme.sh | sh -s email="$SSL_EMAIL" >/dev/null 2>&1 || warn "Install acme.sh gagal (coba lagi nanti)."
+else
+    curl -s https://get.acme.sh | sh >/dev/null 2>&1 || warn "Install acme.sh gagal (coba lagi nanti)."
+fi
 if [ -x "$HOME/.acme.sh/acme.sh" ]; then
     "$HOME/.acme.sh/acme.sh" --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
     # -k ec-384 (bukan ec-256: ditolak acme.sh v3.1.8). Port 80 sudah dipastikan bebas di atas.
-    "$HOME/.acme.sh/acme.sh" --server letsencrypt --register-account -m "$SSL_EMAIL" \
-        --issue -d "$DOMAIN" --standalone -k ec-384 --force \
-        || fail "Gagal menerbitkan sertifikat untuk $DOMAIN. Pastikan port 80 bebas & domain mengarah ke VPS ini."
+    if [ -n "$SSL_EMAIL" ]; then
+        "$HOME/.acme.sh/acme.sh" --server letsencrypt --register-account -m "$SSL_EMAIL" \
+            --issue -d "$DOMAIN" --standalone -k ec-384 --force \
+            || fail "Gagal menerbitkan sertifikat untuk $DOMAIN. Pastikan port 80 bebas & domain mengarah ke VPS ini."
+    else
+        "$HOME/.acme.sh/acme.sh" --server letsencrypt --register-account \
+            --issue -d "$DOMAIN" --standalone -k ec-384 --force \
+            || fail "Gagal menerbitkan sertifikat untuk $DOMAIN. Pastikan port 80 bebas & domain mengarah ke VPS ini."
+    fi
     "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
         --fullchain-file /var/lib/marzban/xray.crt \
         --key-file /var/lib/marzban/xray.key \
