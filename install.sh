@@ -21,12 +21,11 @@
 #   panel + /vlessws|/vmessws|/trojanws|/ss-ws|/vlesshu|... ke inbound
 #   xray 127.0.0.1:20651+. Sertifikat dipakai ulang via webroot agar
 #   perpanjangan acme.sh tetap jalan meski :80 dipakai nginx.
-# - Installer ini diuji live run 1–4 — lihat laporan di workspace/
-#   marzban-bedah/. Run 4 gagal di verifikasi panel (password '+' tanpa
-#   URL-encode), VLESS publik :443 403 (tidak ada router /vlessws), dan
-#   DELETE user 500 (admin hanya di SUDOERS, tanpa baris DB). Wajib uji
-#   ulang run 5 dari VM bersih sebelum push ke main. JANGAN langsung di
-#   node produksi.
+# - Installer ini diuji live run 1–5 — lihat laporan di workspace/
+#   marzban-bedah/. Run 5 gagal di verifikasi panel karena file pendukung
+#   diunduh dari branch main (REPO_BRANCH hardcode), bukan branch test.
+#   Wajib uji ulang run 6 dari VM bersih sebelum push ke main. JANGAN
+#   langsung di node produksi.
 # - Email SSL opsional (boleh kosong); domain reservasi (.local/example.com)
 #   ditolak sejak prompt.
 # - Repo APT resmi Docker ditambahkan sebelum install docker (paket
@@ -45,9 +44,13 @@
 
 REPO_OWNER="hayanart"
 REPO_NAME="foundervpn"
-REPO_BRANCH="main"
+# Branch repo asal installer: bisa di-override lewat env FOUNDER_BRANCH
+# (default main). Driver tes memakai FOUNDER_BRANCH=test-foundervpn supaya
+# SEMUA file pendukung ikut dari branch test, bukan main (temuan run 5:
+# hardcode "main" membuat nginx.conf dkk. diunduh dari main).
+REPO_BRANCH="${FOUNDER_BRANCH:-main}"
 RAW_BASE="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}"
-GH_BASE="https://github.com/${REPO_OWNER}/${REPO_NAME}/raw/refs/heads/main"
+GH_BASE="https://github.com/${REPO_OWNER}/${REPO_NAME}/raw/refs/heads/${REPO_BRANCH}"
 
 DOMAIN=""
 SSL_EMAIL=""
@@ -629,11 +632,12 @@ if [ -f "$ENV_FILE" ]; then
     done
     for kv in "UVICORN_HOST=127.0.0.1" "UVICORN_PORT=8000"; do
         key="${kv%%=*}"
-        if grep -q "^${key}=" "$ENV_FILE"; then
-            sed -i "s|^${key}=.*|${kv}|" "$ENV_FILE"
-        else
-            echo "$kv" >> "$ENV_FILE"
-        fi
+        # Hapus SEMUA baris kunci ini — termasuk varian template engine
+        # 'KEY = "value"' (spasi + quote) yang tidak cocok dengan pola
+        # "^KEY=" — lalu tulis satu baris kanonis (temuan run 5: duplikat
+        # UVICORN_* di .env, rapuh karena last-wins).
+        sed -i -E "/^[[:space:]]*${key}[[:space:]]*=.*/d" "$ENV_FILE"
+        echo "$kv" >> "$ENV_FILE"
     done
     sed -i '/^UVICORN_SSL_CERTFILE=/d; /^UVICORN_SSL_KEYFILE=/d' "$ENV_FILE"
     chmod 600 "$ENV_FILE"
@@ -705,11 +709,12 @@ if [ -f "$ENV_FILE" ]; then
     done
     for kv in "UVICORN_HOST=127.0.0.1" "UVICORN_PORT=8000"; do
         key="${kv%%=*}"
-        if grep -q "^${key}=" "$ENV_FILE"; then
-            sed -i "s|^${key}=.*|${kv}|" "$ENV_FILE"
-        else
-            echo "$kv" >> "$ENV_FILE"
-        fi
+        # Hapus SEMUA baris kunci ini — termasuk varian template engine
+        # 'KEY = "value"' (spasi + quote) yang tidak cocok dengan pola
+        # "^KEY=" — lalu tulis satu baris kanonis (temuan run 5: duplikat
+        # UVICORN_* di .env, rapuh karena last-wins).
+        sed -i -E "/^[[:space:]]*${key}[[:space:]]*=.*/d" "$ENV_FILE"
+        echo "$kv" >> "$ENV_FILE"
     done
     sed -i '/^UVICORN_SSL_CERTFILE=/d; /^UVICORN_SSL_KEYFILE=/d' "$ENV_FILE"
     chmod 600 "$ENV_FILE"
