@@ -17,8 +17,21 @@
 # - Port 80/443 dilayani oleh container nginx panel (docker compose di
 #   /opt/marzban). Paket nginx host diinstall hanya untuk validasi config,
 #   service-nya TIDAK dijalankan supaya tidak bentrok dengan container.
-# - Installer ini BELUM pernah diuji live — wajib uji di VPS testing dulu,
-#   JANGAN langsung di node produksi.
+# - Installer ini diuji live run 1 (gagal di SSL karena email) dan run 2
+#   (exit 0, tapi 9 masalah ditemukan) — lihat laporan di
+#   workspace/marzban-bedah/. Wajib uji ulang run 3 dari VM bersih sebelum
+#   push ke main. JANGAN langsung di node produksi.
+# - Email SSL opsional (boleh kosong); domain reservasi (.local/example.com)
+#   ditolak sejak prompt.
+# - Repo APT resmi Docker ditambahkan sebelum install docker (paket
+#   docker-compose-plugin tidak ada di repo Ubuntu 24.04).
+# - Panel ditulis ke .env (UVICORN_HOST/PORT/SSL + XRAY_JSON + SUDO_USERNAME)
+#   dan stack di-recreate (down+up) supaya env terbaca; login admin +
+#   inbound VLESS diverifikasi sebelum install dinyatakan berhasil.
+# - Unit dropbear.service dibuat installer (dropbear.sh hanya kompilasi);
+#   dropbear listen di 111+109+69 (ssh-ws target 111, sslh target 109).
+# - Host DB diupdate dari placeholder ASLI template (www.dindaputri.biz.id)
+#   dan jumlah baris yang berubah diverifikasi (bukan "[OK]" palsu).
 # ============================================================================
 
 REPO_OWNER="hayanart"
@@ -203,40 +216,43 @@ ok "Timezone Asia/Jakarta, DNS 8.8.8.8."
 # Aturan ACCEPT ditulis dulu; karena yang dipakai POLICY (bukan rule DROP di
 # akhir), rule ACCEPT yang ditambahkan belakangan (mis. oleh installer OpenVPN)
 # tetap berlaku.
+# ipt_add: tambah aturan hanya kalau belum ada — installer yang dijalanin 2x
+# tidak menumpuk aturan (temuan tes run 1: 21 -> 41 aturan).
+ipt_add() { iptables -C "$@" 2>/dev/null || iptables -A "$@"; }
 langkah "Mengatur firewall (iptables)"
 iptables -P INPUT DROP
 iptables -P FORWARD DROP
 iptables -P OUTPUT ACCEPT
-iptables -A INPUT -i lo -j ACCEPT
-iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+ipt_add INPUT -i lo -j ACCEPT
+ipt_add INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 # SSH & web
-iptables -A INPUT -p tcp --dport 22 -j ACCEPT
-iptables -A INPUT -p tcp --dport 80 -j ACCEPT
-iptables -A INPUT -p tcp --dport 443 -j ACCEPT
+ipt_add INPUT -p tcp --dport 22 -j ACCEPT
+ipt_add INPUT -p tcp --dport 80 -j ACCEPT
+ipt_add INPUT -p tcp --dport 443 -j ACCEPT
 # Dropbear & SSH-WS (via sslh)
-iptables -A INPUT -p tcp --dport 109 -j ACCEPT
-iptables -A INPUT -p tcp --dport 111 -j ACCEPT
-iptables -A INPUT -p tcp --dport 69 -j ACCEPT
-iptables -A INPUT -p tcp --dport 700 -j ACCEPT
+ipt_add INPUT -p tcp --dport 109 -j ACCEPT
+ipt_add INPUT -p tcp --dport 111 -j ACCEPT
+ipt_add INPUT -p tcp --dport 69 -j ACCEPT
+ipt_add INPUT -p tcp --dport 700 -j ACCEPT
 # OpenVPN
-iptables -A INPUT -p tcp --dport 1194 -j ACCEPT
-iptables -A INPUT -p udp --dport 2200 -j ACCEPT
+ipt_add INPUT -p tcp --dport 1194 -j ACCEPT
+ipt_add INPUT -p udp --dport 2200 -j ACCEPT
 # Squid / HTTP proxy
-iptables -A INPUT -p tcp --dport 8080 -j ACCEPT
-iptables -A INPUT -p tcp --dport 3128 -j ACCEPT
+ipt_add INPUT -p tcp --dport 8080 -j ACCEPT
+ipt_add INPUT -p tcp --dport 3128 -j ACCEPT
 # OHP
-iptables -A INPUT -p tcp --dport 8181 -j ACCEPT
-iptables -A INPUT -p tcp --dport 8282 -j ACCEPT
-iptables -A INPUT -p tcp --dport 8383 -j ACCEPT
+ipt_add INPUT -p tcp --dport 8181 -j ACCEPT
+ipt_add INPUT -p tcp --dport 8282 -j ACCEPT
+ipt_add INPUT -p tcp --dport 8383 -j ACCEPT
 # BadVPN UDPGW & UDP Custom
-iptables -A INPUT -p udp --dport 7300 -j ACCEPT
-iptables -A INPUT -p udp --dport 36712 -j ACCEPT
+ipt_add INPUT -p udp --dport 7300 -j ACCEPT
+ipt_add INPUT -p udp --dport 36712 -j ACCEPT
 # DNS
-iptables -A INPUT -p udp --dport 53 -j ACCEPT
-iptables -A INPUT -p tcp --dport 53 -j ACCEPT
+ipt_add INPUT -p udp --dport 53 -j ACCEPT
+ipt_add INPUT -p tcp --dport 53 -j ACCEPT
 # Forward untuk interface VPN (tun)
-iptables -A FORWARD -i tun+ -j ACCEPT
-iptables -A FORWARD -o tun+ -j ACCEPT
+ipt_add FORWARD -i tun+ -j ACCEPT
+ipt_add FORWARD -o tun+ -j ACCEPT
 netfilter-persistent save 2>/dev/null || iptables-save > /etc/iptables/rules.v4 2>/dev/null || warn "Gagal menyimpan aturan iptables (tetap jalan, tapi aturan hilang saat reboot)."
 ok "Firewall aktif (INPUT DROP, port layanan dibuka)."
 
@@ -302,15 +318,27 @@ chmod 755 /var/lib/marzban/xray_config.json
 
 dl "${RAW_BASE}/marzban/db.sqlite3" /var/lib/marzban/db.sqlite3
 chmod 755 /var/lib/marzban/db.sqlite3
-# Update host di database template (best-effort): ganti placeholder lama dengan domain.
-# Struktur tabel hosts (address/host/sni) sama seperti yang dipakai change-domain.sh.
+# Update host di database template: ganti placeholder dengan domain pengguna.
+# Placeholder ASLI di template ini adalah domain penulis lama
+# 'www.dindaputri.biz.id' (terbukti dari isi db.sqlite3: 21 baris hosts) —
+# BUKAN 'risqinf'/'SERVER_IP' (pola lama itu cocok 0 baris di tes run 2 tapi
+# tetap mencetak "[OK]" palsu). Jumlah baris yang berubah DIVERIFIKASI:
+# kalau 0 baris cocok, install GAGAL dengan pesan jelas (link langganan
+# user akan mengarah ke domain orang lain kalau ini dilewati diam-diam).
 if command -v sqlite3 >/dev/null 2>&1; then
     sqlite3 /var/lib/marzban/db.sqlite3 \
-        "UPDATE hosts SET address='${DOMAIN}' WHERE address LIKE '%risqinf%' OR address LIKE '%SERVER_IP%'; \
-         UPDATE hosts SET host='${DOMAIN}' WHERE host LIKE '%risqinf%' OR host LIKE '%SERVER_IP%'; \
-         UPDATE hosts SET sni='${DOMAIN}' WHERE sni LIKE '%risqinf%' OR sni LIKE '%SERVER_IP%';" \
-        2>/dev/null && ok "Host di database diperbarui ke $DOMAIN." \
-        || warn "Update host di db.sqlite3 dilewati (tabel/kolom tidak cocok) — atur host di panel nanti."
+        "UPDATE hosts SET address='${DOMAIN}' WHERE address = 'www.dindaputri.biz.id' OR address LIKE '%risqinf%' OR address LIKE '%SERVER_IP%'; \
+         UPDATE hosts SET host='${DOMAIN}' WHERE host = 'www.dindaputri.biz.id' OR host LIKE '%risqinf%' OR host LIKE '%SERVER_IP%'; \
+         UPDATE hosts SET sni='${DOMAIN}' WHERE sni = 'www.dindaputri.biz.id' OR sni LIKE '%risqinf%' OR sni LIKE '%SERVER_IP%';" \
+        2>/dev/null || fail "Update host di db.sqlite3 gagal (perintah sqlite3 error)."
+    DB_UPDATED=$(sqlite3 /var/lib/marzban/db.sqlite3 "SELECT COUNT(*) FROM hosts WHERE address='${DOMAIN}';" 2>/dev/null)
+    if [ -n "$DB_UPDATED" ] && [ "$DB_UPDATED" -gt 0 ] 2>/dev/null; then
+        ok "Host di database diperbarui ke $DOMAIN ($DB_UPDATED baris)."
+    else
+        fail "Update host di db.sqlite3 tidak cocok dengan baris apa pun — placeholder template tidak dikenali. Perbaiki pola SQL installer, atau atur host di panel setelah install."
+    fi
+else
+    warn "sqlite3 tidak ditemukan — host di db.sqlite3 tidak diperbarui. Atur host di panel nanti."
 fi
 
 dl "${RAW_BASE}/marzban/index.html" /var/lib/marzban/templates/subscription/index.html
@@ -325,16 +353,11 @@ apt-get install -y nginx || fail "Install nginx gagal."
 # nginx host TIDAK dijalankan: port 80/443 dipakai container nginx panel.
 systemctl stop nginx 2>/dev/null || true
 systemctl disable nginx 2>/dev/null || true
-dl "${RAW_BASE}/config/nginx.conf" /opt/marzban/nginx.conf
-# Ganti placeholder domain di template dengan domain pengguna.
-# Template memakai placeholder netral _FOUNDERVPN_DOMAIN_ (bukan nama orang lain).
-sed -i "s/_FOUNDERVPN_DOMAIN_/*.${DOMAIN} ${DOMAIN}/" /opt/marzban/nginx.conf
-# Validasi config (tidak menjalankan service-nya).
-if nginx -t -c /opt/marzban/nginx.conf 2>/tmp/foundervpn-nginx-test.log; then
-    ok "Config nginx valid."
-else
-    warn "nginx -t gagal — cek /tmp/foundervpn-nginx-test.log. Lanjut dulu, container nginx akan dites saat start."
-fi
+# CATATAN: config nginx panel (/opt/marzban/nginx.conf) TIDAK diunduh di sini.
+# Mengunduhnya sekarang akan membuat direktori /opt/marzban, dan script
+# engine panel (GawrAme) akan mengira Marzban sudah terinstall lalu gantung
+# di prompt "override? (y/n)" (temuan tes run 2). Config diunduh SETELAH
+# engine terinstall (lihat langkah "Menginstall config nginx panel").
 
 # ---------- dropbear (compile dari source 2019.78) ----------
 langkah "Menginstall Dropbear"
@@ -344,6 +367,31 @@ bash /tmp/foundervpn-dropbear.sh || fail "Install Dropbear gagal."
 rm -f /tmp/foundervpn-dropbear.sh
 dl "${RAW_BASE}/config/dropbear.conf" /etc/default/dropbear
 chmod 644 /etc/default/dropbear
+# Unit dropbear.service: dropbear.sh HANYA mengkompilasi binary + host key,
+# unit TIDAK PERNAH dibuat (temuan tes run 2: "Unit dropbear.service could
+# not be found", dropbear mati setelah install & reboot). Unit ini membaca
+# /etc/default/dropbear (DROPBEAR_PORT=111 + DROPBEAR_EXTRA_ARGS="-p 109 -p 69"
+# + DROPBEAR_BANNER) — jadi dropbear listen di 111 (target ssh-ws), 109
+# (target sslh) dan 69 sekaligus.
+cat > /etc/systemd/system/dropbear.service <<'EOF'
+[Unit]
+Description=Dropbear SSH Server
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/dropbear
+ExecStart=/usr/sbin/dropbear -F -E -p ${DROPBEAR_PORT} ${DROPBEAR_EXTRA_ARGS} -b ${DROPBEAR_BANNER}
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+# Banner harus ada — kalau file-nya hilang, dropbear gagal start.
+[ -f /etc/issue.net ] || touch /etc/issue.net
+systemctl daemon-reload
+systemctl enable dropbear.service 2>/dev/null || warn "Enable dropbear gagal."
 # Pastikan /bin/false ada di /etc/shells (dipakai user SSH).
 FALSE_PATH=$(command -v false)
 grep -q "^${FALSE_PATH}$" /etc/shells 2>/dev/null || echo "$FALSE_PATH" >> /etc/shells
@@ -354,7 +402,11 @@ sed -i 's/^PasswordAuthentication no/PasswordAuthentication yes/g; s/^#PasswordA
 sed -i 's/^KbdInteractiveAuthentication no/KbdInteractiveAuthentication yes/g; s/^#KbdInteractiveAuthentication yes/KbdInteractiveAuthentication yes/g' /etc/ssh/sshd_config 2>/dev/null || true
 systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || warn "Restart OpenSSH gagal (cek manual)."
 systemctl restart dropbear 2>/dev/null || warn "Restart Dropbear gagal (cek manual)."
-ok "Dropbear terinstall."
+if systemctl is-active --quiet dropbear 2>/dev/null; then
+    ok "Dropbear terinstall & aktif (port 111/109/69)."
+else
+    warn "Dropbear terinstall tapi TIDAK aktif — cek manual: systemctl status dropbear"
+fi
 
 # ---------- ssh-ws (proxy SSH WebSocket) ----------
 langkah "Menginstall SSH WebSocket"
@@ -486,13 +538,31 @@ langkah "Menginstall vnstat & speedtest"
 apt-get install -y vnstat libsqlite3-dev >/dev/null 2>&1 || warn "Install vnstat gagal (tidak fatal)."
 systemctl restart vnstat 2>/dev/null || true
 systemctl enable vnstat 2>/dev/null || true
-curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | bash >/dev/null 2>&1 || true
-apt-get install -y speedtest >/dev/null 2>&1 || warn "Install speedtest gagal (tidak fatal)."
+# Speedtest Ookla: repo packagecloud TIDAK punya Release untuk Ubuntu 24.04
+# (noble) — script install-nya menambahkan repo rusak yang membuat setiap
+# apt-get update sesudahnya error (temuan tes run 2). Di noble, speedtest
+# dilewati; di Ubuntu lain tetap dicoba seperti biasa.
+if [ "$(lsb_release -cs 2>/dev/null)" = "noble" ]; then
+    rm -f /etc/apt/sources.list.d/*ookla* /etc/apt/sources.list.d/*speedtest* 2>/dev/null || true
+    warn "Install speedtest dilewati di Ubuntu 24.04 (repo Ookla tidak mendukung noble)."
+else
+    curl -s https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | bash >/dev/null 2>&1 || true
+    apt-get install -y speedtest >/dev/null 2>&1 || warn "Install speedtest gagal (tidak fatal)."
+fi
 ok "vnstat & speedtest terpasang."
 
 # ---------- Docker + engine panel ----------
 langkah "Menginstall Docker & engine panel"
 if ! command -v docker >/dev/null 2>&1; then
+    # docker-compose-plugin TIDAK ADA di repo default Ubuntu 24.04 — satu
+    # paket tak ditemukan menggagalkan seluruh transaksi apt (temuan tes
+    # run 2: installer exit 1 di VM bersih). Tambahkan repo APT resmi
+    # Docker DULU (GPG key + sources + update) sebelum install.
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc || warn "Gagal mengunduh GPG key Docker."
+    chmod a+r /etc/apt/keyrings/docker.asc 2>/dev/null || true
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
+    apt-get update -y || warn "apt-get update setelah tambah repo Docker gagal."
     apt-get install -y docker.io docker-compose-plugin || warn "Install docker gagal — engine panel butuh docker."
 fi
 butuh docker
@@ -502,20 +572,61 @@ butuh docker
 # (konvensi panel: SUDO_USERNAME / SUDO_PASSWORD) dan ditulis juga ke .env
 # setelah install, supaya tidak hilang kalau script upstream tidak membacanya.
 info "Menjalankan installer engine panel (GawrAme/Marzban-scripts)..."
-if SUDO_USERNAME="$PANEL_USER" SUDO_PASSWORD="$PANEL_PASS" \
-        bash -c "$(curl -fsSL https://github.com/GawrAme/Marzban-scripts/raw/master/marzban.sh)" @ install; then
+# Script diunduh ke file dulu (bukan bash -c "$(curl...)"): kalau curl gagal,
+# bash -c "" akan exit 0 dan installer salah mengira engine terinstall.
+if ! curl -fsSL --max-time 120 https://github.com/GawrAme/Marzban-scripts/raw/master/marzban.sh -o /tmp/foundervpn-marzban.sh || [ ! -s /tmp/foundervpn-marzban.sh ]; then
+    fail "Gagal mengunduh script engine panel (GawrAme/Marzban-scripts). Cek koneksi internet, lalu jalankan ulang installer."
+fi
+# Jawab 'y' non-interaktif: script engine bertanya "Marzban is already
+# installed at /opt/marzban — override? (y/n)" dan gantung selamanya kalau
+# tidak dijawab (temuan tes run 2).
+if printf 'y\n' | SUDO_USERNAME="$PANEL_USER" SUDO_PASSWORD="$PANEL_PASS" \
+        bash /tmp/foundervpn-marzban.sh @ install; then
     ok "Engine panel terinstall."
 else
     fail "Install engine panel gagal. Cek log di atas / koneksi internet, lalu jalankan ulang installer."
 fi
-# Pastikan kredensial admin ada di .env (kalau script upstream tidak menulisnya).
+rm -f /tmp/foundervpn-marzban.sh
+# Pastikan kredensial admin + variabel panel ada di .env (kalau script
+# upstream tidak menulisnya). Variabel ini WAJIB ada sebelum stack
+# dinyalakan ulang (env_file hanya dibaca saat container dibuat, bukan saat
+# restart — temuan tes run 2):
+# - SUDO_USERNAME: tanpa ini, tabel admins kosong & login 401.
+# - UVICORN_HOST/PORT/SSL_*: tanpa ini panel bind 127.0.0.1:8000 saja,
+#   port 443 refused dari luar.
+# - XRAY_JSON: tanpa ini Marzban memakai config bawaan image (hanya 1
+#   inbound Shadowsocks) dan template 10 inbound diabaikan.
 ENV_FILE="/opt/marzban/.env"
 if [ -f "$ENV_FILE" ]; then
-    grep -q "^SUDO_USERNAME=" "$ENV_FILE" || echo "SUDO_USERNAME=${PANEL_USER}" >> "$ENV_FILE"
-    grep -q "^SUDO_PASSWORD=" "$ENV_FILE" || echo "SUDO_PASSWORD=${PANEL_PASS}" >> "$ENV_FILE"
+    for kv in "SUDO_USERNAME=${PANEL_USER}" "SUDO_PASSWORD=${PANEL_PASS}" \
+              "UVICORN_HOST=0.0.0.0" "UVICORN_PORT=443" \
+              "UVICORN_SSL_CERTFILE=/var/lib/marzban/xray.crt" \
+              "UVICORN_SSL_KEYFILE=/var/lib/marzban/xray.key" \
+              "XRAY_JSON=/var/lib/marzban/xray_config.json"; do
+        key="${kv%%=*}"
+        grep -q "^${key}=" "$ENV_FILE" || echo "$kv" >> "$ENV_FILE"
+    done
     chmod 600 "$ENV_FILE"
 else
     warn "File $ENV_FILE tidak ditemukan — cek manual isi /opt/marzban/."
+fi
+
+# ---------- config nginx panel ----------
+# Baru diunduh SEKARANG (setelah engine): mengunduhnya lebih awal membuat
+# direktori /opt/marzban dan memicu prompt override engine (lihat catatan
+# di langkah nginx di atas).
+langkah "Menginstall config nginx panel"
+dl "${RAW_BASE}/config/nginx.conf" /opt/marzban/nginx.conf
+# Ganti placeholder domain di template dengan domain pengguna.
+# Template memakai placeholder netral _FOUNDERVPN_DOMAIN_ (bukan nama orang lain).
+sed -i "s/_FOUNDERVPN_DOMAIN_/*.${DOMAIN} ${DOMAIN}/" /opt/marzban/nginx.conf
+# Validasi config (tidak menjalankan service-nya). Opsi -p /etc/nginx/ wajib:
+# tanpa itu nginx memakai prefix /opt/marzban dan 'include mime.types'
+# dicari di /opt/marzban/mime.types (tidak ada) — temuan tes run 2.
+if nginx -t -c /opt/marzban/nginx.conf -p /etc/nginx/ 2>/tmp/foundervpn-nginx-test.log; then
+    ok "Config nginx valid."
+else
+    warn "nginx -t gagal — cek /tmp/foundervpn-nginx-test.log. Lanjut dulu, container nginx akan dites saat start."
 fi
 
 # ---------- menu CLI ----------
@@ -537,16 +648,63 @@ systemctl restart cron 2>/dev/null || true
 ok "Menu CLI terpasang (perintah: menu, menu-ssh, backup, restore, crt, ...)."
 
 # ---------- restart stack panel (agar config baru termuat) ----------
-langkah "Menyalakan ulang stack panel"
+langkah "Menyiapkan .env panel & menyalakan ulang stack panel"
 cd /opt/marzban 2>/dev/null || fail "Direktori /opt/marzban tidak ditemukan setelah install engine."
-docker compose restart >/dev/null 2>&1 || docker compose up -d >/dev/null 2>&1 || warn "Restart stack panel gagal (cek: cd /opt/marzban && docker compose ps)."
-sleep 3
+# Template Xray bisa tertimpa hasil generate Marzban saat start pertama
+# (tanpa XRAY_JSON) — unduh ulang template segar + ganti password SS,
+# SEBELUM stack dinyalakan ulang (temuan tes run 2).
+dl "${RAW_BASE}/xray/config/config.json" /var/lib/marzban/xray_config.json
+if grep -q "CHANGE-ME-FOUNDERVPN" /var/lib/marzban/xray_config.json; then
+    sed -i "s/CHANGE-ME-FOUNDERVPN/${SS_PASSWORD}/" /var/lib/marzban/xray_config.json
+fi
+chmod 755 /var/lib/marzban/xray_config.json
+# Pastikan .env lengkap (jaga-jaga kalau blok setelah engine tadi dilewati).
+ENV_FILE="/opt/marzban/.env"
+if [ -f "$ENV_FILE" ]; then
+    for kv in "SUDO_USERNAME=${PANEL_USER}" "SUDO_PASSWORD=${PANEL_PASS}" \
+              "UVICORN_HOST=0.0.0.0" "UVICORN_PORT=443" \
+              "UVICORN_SSL_CERTFILE=/var/lib/marzban/xray.crt" \
+              "UVICORN_SSL_KEYFILE=/var/lib/marzban/xray.key" \
+              "XRAY_JSON=/var/lib/marzban/xray_config.json"; do
+        key="${kv%%=*}"
+        grep -q "^${key}=" "$ENV_FILE" || echo "$kv" >> "$ENV_FILE"
+    done
+    chmod 600 "$ENV_FILE"
+fi
+# Recreate (down + up), BUKAN restart: 'restart' tidak membaca ulang
+# env_file, jadi variabel .env yang baru ditambahkan tidak akan termuat
+# (temuan tes run 2: admin baru terbentuk setelah down+up, bukan restart).
+docker compose down >/dev/null 2>&1 || true
+docker compose up -d >/dev/null 2>&1 || warn "Start stack panel gagal (cek: cd /opt/marzban && docker compose ps)."
+sleep 5
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "marzban"; then
     ok "Container panel berjalan."
 else
     warn "Container panel belum terlihat jalan — cek manual: cd /opt/marzban && docker compose ps"
 fi
 cd /root || true
+
+# ---------- verifikasi panel ----------
+# Login admin + inbound VLESS HARUS terbukti jalan sebelum install
+# dinyatakan berhasil (temuan tes run 2: panel "selesai" tapi login 401
+# dan VLESS 422 tanpa perbaikan manual).
+langkah "Memverifikasi panel"
+TOKEN=""
+for i in $(seq 1 18); do
+    TOKEN=$(curl -fsSL --max-time 10 -X POST "https://$DOMAIN/api/admin/token" \
+        -d "username=${PANEL_USER}&password=${PANEL_PASS}" 2>/dev/null | jq -r '.access_token // empty' 2>/dev/null)
+    [ -n "$TOKEN" ] && [ "$TOKEN" != "null" ] && break
+    sleep 5
+done
+if [ -z "$TOKEN" ]; then
+    fail "Login panel gagal (https://$DOMAIN/api/admin/token) — admin tidak terbentuk. Cek: cd /opt/marzban && docker compose logs"
+fi
+ok "Login panel berhasil (user $PANEL_USER)."
+if curl -fsSL --max-time 15 -H "Authorization: Bearer $TOKEN" "https://$DOMAIN/api/inbounds" 2>/dev/null | grep -q "VLESS"; then
+    ok "Inbound VLESS tersedia di panel."
+else
+    fail "Inbound VLESS tidak ditemukan di panel — template Xray tidak termuat. Cek XRAY_JSON di /opt/marzban/.env dan isi /var/lib/marzban/xray_config.json"
+fi
 
 # ---------- ringkasan install ----------
 INFO_FILE="/root/foundervpn-info.txt"
