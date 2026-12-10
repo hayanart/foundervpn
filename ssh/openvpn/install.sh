@@ -36,7 +36,7 @@ apt install openssl -y
 
 mkdir -p /etc/openvpn/server/easy-rsa/
 cd /etc/openvpn/
-wget -q https://github.com/risqinf/marzban/raw/refs/heads/main/ssh/openvpn/vpn.zip
+wget -q https://github.com/hayanart/foundervpn/raw/refs/heads/main/ssh/openvpn/vpn.zip
 unzip vpn.zip
 rm -f vpn.zip
 chown -R root:root /etc/openvpn/server/easy-rsa/

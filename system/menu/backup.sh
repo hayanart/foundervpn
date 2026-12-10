@@ -58,10 +58,19 @@ cp /etc/gshadow "$backup_dir/" 2>/dev/null
 cp -r /etc/xray "$backup_dir/xray"  2>/dev/null
 cp /var/lib/marzban/{xray_config.json,db.sqlite3} "$backup_dir/" 2>/dev/null
 cp -r /var/www/html/ "$backup_dir/" 2>/dev/null
-cp /root/{.telegram_config.conf,file_id.txt} "$backup_dir/" 2>/dev/null
+cp /root/{.telegram_config.conf,.foundervpn-backup-pass,file_id.txt} "$backup_dir/" 2>/dev/null
 
 # Buat File ZIP dengan Password
-zip -rP "Rerechan02" "$zip_file" "backup"
+# Password dibuat acak setiap kali backup (bukan hardcode). Disimpan di
+# /root/.foundervpn-backup-pass (mode 600) dan ditampilkan di layar + pesan
+# Telegram, supaya bisa dipakai saat restore. Backup lama yang dibuat dengan
+# password lama tetap butuh password lamanya (restore akan meminta input
+# kalau file password tidak ditemukan).
+ZIP_PASS=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
+echo "$ZIP_PASS" > /root/.foundervpn-backup-pass
+chmod 600 /root/.foundervpn-backup-pass
+echo -e "$(green "Password ZIP backup (SIMPAN!): $ZIP_PASS")"
+zip -rP "$ZIP_PASS" "$zip_file" "backup"
 
 if [[ ! -f "$zip_file" ]]; then
     echo -e "$(red "Gagal membuat file ZIP.")"
@@ -97,6 +106,8 @@ message="✅ *Backup Berhasil!*
 
 📥 *Unduh Backup:*  
 \`$link\`
+
+🔑 *Password ZIP:* \`$ZIP_PASS\` (simpan! dibutuhkan saat restore)
 
 🔹 File backup telah tersimpan di Google Drive.
 🔹 Simpan ID backup ini untuk referensi pemulihan di masa mendatang."
