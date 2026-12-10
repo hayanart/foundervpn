@@ -369,10 +369,11 @@ dl "${RAW_BASE}/config/dropbear.conf" /etc/default/dropbear
 chmod 644 /etc/default/dropbear
 # Unit dropbear.service: dropbear.sh HANYA mengkompilasi binary + host key,
 # unit TIDAK PERNAH dibuat (temuan tes run 2: "Unit dropbear.service could
-# not be found", dropbear mati setelah install & reboot). Unit ini membaca
-# /etc/default/dropbear (DROPBEAR_PORT=111 + DROPBEAR_EXTRA_ARGS="-p 109 -p 69"
-# + DROPBEAR_BANNER) — jadi dropbear listen di 111 (target ssh-ws), 109
-# (target sslh) dan 69 sekaligus.
+# not be found", dropbear mati setelah install & reboot). Port ditulis
+# LITERAL di ExecStart: systemd TIDAK melakukan word-splitting pada variabel
+# di ExecStart, jadi ${DROPBEAR_EXTRA_ARGS} ("-p 109 -p 69") diteruskan sebagai
+# SATU argumen dan dropbear gagal listen 109/69 (temuan tes run 3).
+# Banner tetap dari variabel (satu kata, aman).
 cat > /etc/systemd/system/dropbear.service <<'EOF'
 [Unit]
 Description=Dropbear SSH Server
@@ -381,7 +382,7 @@ After=network.target
 [Service]
 Type=simple
 EnvironmentFile=-/etc/default/dropbear
-ExecStart=/usr/sbin/dropbear -F -E -p ${DROPBEAR_PORT} ${DROPBEAR_EXTRA_ARGS} -b ${DROPBEAR_BANNER}
+ExecStart=/usr/sbin/dropbear -F -E -p 111 -p 109 -p 69 -b ${DROPBEAR_BANNER}
 Restart=always
 RestartSec=2s
 
@@ -581,8 +582,16 @@ fi
 # installed at /opt/marzban — override? (y/n)" dan gantung selamanya kalau
 # tidak dijawab (temuan tes run 2).
 if printf 'y\n' | SUDO_USERNAME="$PANEL_USER" SUDO_PASSWORD="$PANEL_PASS" \
-        bash /tmp/foundervpn-marzban.sh @ install; then
-    ok "Engine panel terinstall."
+        bash /tmp/foundervpn-marzban.sh install; then
+    # Verifikasi nyata: exit 0 dari script engine BELUM tentu berarti
+    # terinstall — script itu dispatch hanya pada $1, dan pemanggilan lama
+    # dengan "@" membuatnya menampilkan help lalu exit 0 (temuan run 3).
+    if { [ -f /opt/marzban/docker-compose.yml ] || [ -f /opt/marzban/compose.yml ]; } \
+        && [ -f /opt/marzban/.env ]; then
+        ok "Engine panel terinstall."
+    else
+        fail "Engine panel gagal terinstall — /opt/marzban/docker-compose.yml atau .env tidak ada."
+    fi
 else
     fail "Install engine panel gagal. Cek log di atas / koneksi internet, lalu jalankan ulang installer."
 fi
@@ -620,10 +629,13 @@ dl "${RAW_BASE}/config/nginx.conf" /opt/marzban/nginx.conf
 # Ganti placeholder domain di template dengan domain pengguna.
 # Template memakai placeholder netral _FOUNDERVPN_DOMAIN_ (bukan nama orang lain).
 sed -i "s/_FOUNDERVPN_DOMAIN_/*.${DOMAIN} ${DOMAIN}/" /opt/marzban/nginx.conf
-# Validasi config (tidak menjalankan service-nya). Opsi -p /etc/nginx/ wajib:
-# tanpa itu nginx memakai prefix /opt/marzban dan 'include mime.types'
-# dicari di /opt/marzban/mime.types (tidak ada) — temuan tes run 2.
-if nginx -t -c /opt/marzban/nginx.conf -p /etc/nginx/ 2>/tmp/foundervpn-nginx-test.log; then
+# Validasi config (tidak menjalankan service-nya). nginx memakai direktori
+# file config sebagai prefix untuk include relatif, jadi 'include mime.types'
+# dicari di /opt/marzban/mime.types — salin file-nya ke sana dulu.
+# Flag -p TIDAK mengubah resolusi include saat -c path absolut
+# (temuan tes run 3: 2 varian -p tetap gagal).
+cp /etc/nginx/mime.types /opt/marzban/mime.types 2>/dev/null || warn "mime.types tidak ditemukan di /etc/nginx/."
+if nginx -t -c /opt/marzban/nginx.conf 2>/tmp/foundervpn-nginx-test.log; then
     ok "Config nginx valid."
 else
     warn "nginx -t gagal — cek /tmp/foundervpn-nginx-test.log. Lanjut dulu, container nginx akan dites saat start."
